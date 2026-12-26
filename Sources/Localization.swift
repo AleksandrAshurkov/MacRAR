@@ -16,6 +16,15 @@ enum L10n {
     static let isRussian = lang == "ru"
 
     static let en: [String: String] = [
+        // File export to other applications
+        "Dosyalar hazır. Kopyalamak için yeniden ⌘C tuşlarına basın.": "Files ready. Press ⌘C again to copy them.",
+        "%d öğe kopyalandı — Finder, Telegram veya başka bir uygulamaya yapıştırın.": "Copied %d item(s) — paste in Finder, Telegram or another app.",
+        "Dosya açılamadı": "Could not open file",
+        "Dosyalar hazırlanıyor…": "Preparing files…",
+        "Dosyalar hazırlanamadı": "Could not prepare files",
+        "Dosyalar hazır — yeniden sürükleyin veya ⌘C tuşlarına basın.": "Files ready — drag again or press ⌘C.",
+        "Arşiv güvenli olmayan veya boş bir dosya yolu içeriyor.": "The archive contains an unsafe or empty file path.",
+        "Arşivdeki bir bağlantı çıkartılan dosyaların dışına işaret ediyor.": "An archive link points outside the extracted files.",
         // Genel
         "Tamam": "OK", "İptal": "Cancel", "Çıkart": "Extract", "Aç": "Open", "Seç": "Choose", "Ekle": "Add", "Sil": "Delete",
         "Evet": "Yes", "Hayır": "No", "arşiv": "archive", "Bilinmeyen hata.": "Unknown error.",
@@ -319,6 +328,15 @@ enum L10n {
         "En yaygın biçim; şifre AES-256 ile uygulanır (eski açıcılar desteklemeyebilir).": "Самый распространённый формат; пароль применяется с AES-256 (старые программы могут не поддерживать).",
         "Sıkıştırma yapmaz, yalnızca paketler.": "Не сжимает, только упаковывает.",
         "Unix/Linux için; şifre ve parçalara bölme desteklemez.": "Для Unix/Linux; без поддержки пароля и разбиения на тома.",
+        // Экспорт файлов в другие приложения
+        "Dosyalar hazır. Kopyalamak için yeniden ⌘C tuşlarına basın.": "Файлы готовы. Нажмите ⌘C ещё раз, чтобы скопировать.",
+        "%d öğe kopyalandı — Finder, Telegram veya başka bir uygulamaya yapıştırın.": "Скопировано элементов: %d — вставьте в Finder, Telegram или другом приложении.",
+        "Dosya açılamadı": "Не удалось открыть файл",
+        "Dosyalar hazırlanıyor…": "Подготовка файлов…",
+        "Dosyalar hazırlanamadı": "Не удалось подготовить файлы",
+        "Dosyalar hazır — yeniden sürükleyin veya ⌘C tuşlarına basın.": "Файлы готовы — перетащите ещё раз или нажмите ⌘C.",
+        "Arşiv güvenli olmayan veya boş bir dosya yolu içeriyor.": "Архив содержит небезопасный или пустой путь к файлу.",
+        "Arşivdeki bir bağlantı çıkartılan dosyaların dışına işaret ediyor.": "Ссылка в архиве указывает за пределы извлечённых файлов.",
     ]
 }
 

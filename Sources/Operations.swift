@@ -100,13 +100,25 @@ enum Ops {
         let filters = wildcardNames ? names?.map(ArchivePath.wildcardName) : names
         if info.tarCompressed {
             var inner = ["x", "-si", "-ttar", "-y", "-bb1", ow, "-o" + dest] + skipMetadataArgs
-            if let filters { inner += ["--"] + filters }
+            // -spd: adları düz metin say (içinde * geçenler dahil); joker denemesinde kalıp eşleşmesi gerek
+            if let filters { inner += (wildcardNames ? ["--"] : ["-spd", "--"]) + filters }
             return [(.sevenZip, ["x", "-so", RarRunner.passwordArg7z(password), "--", info.path]),
                     (.sevenZip, inner)]
         }
         var args = ["x", "-y", "-bsp1", "-bb1", ow, RarRunner.passwordArg7z(password), "-o" + dest] + skipMetadataArgs + ["--", info.path]
-        if let filters { args += filters }
+        if let filters {
+            if !wildcardNames { args.insert("-spd", at: 1) }
+            args += filters
+        }
         return [(.sevenZip, args)]
+    }
+
+    /// Başarılı ama boş çıkartma ("No files to process") joker kalıplarla yeniden denenmeli mi?
+    /// Foundation, 7zz'ye verilen adları NFD'ye çevirir; arşivde NFC (ya da başka kodlama) saklanan
+    /// adlar eşleşmez ve 7zz "başarıyla" sıfır dosya çıkartır. Hem runExtract hem ArchiveFileExporter kullanır.
+    static func needsWildcardRetry(_ result: RarResult, names: [String]?) -> Bool {
+        result.ok && result.output.contains("No files to process")
+            && names.flatMap { ArchivePath.wildcardNames($0) } != nil
     }
 
     /// names: nil ise tüm arşiv. completion(success, kullanılan şifre)
@@ -153,10 +165,8 @@ enum Ops {
                            wildcardNames: wildcardNames, completion: completion)
                 return
             }
-            // Foundation, 7zz'ye verilen adları NFD'ye çevirir; arşivde NFC (ya da başka kodlama) saklanan
-            // adlar eşleşmez ve 7zz "başarıyla" sıfır dosya çıkartır. Bu durumda joker kalıplarla bir kez daha dene.
-            if !wildcardNames, r.ok, r.output.contains("No files to process"),
-               let names, ArchivePath.wildcardNames(names) != nil {
+            // NFD yüzünden adlar eşleşmediyse joker kalıplarla bir kez daha dene
+            if !wildcardNames, Ops.needsWildcardRetry(r, names: names) {
                 runExtract(info: info, names: names, dest: dest, password: password, mode: mode, host: host, count: count, quiet: quiet,
                            wildcardNames: true, completion: completion)
                 return
