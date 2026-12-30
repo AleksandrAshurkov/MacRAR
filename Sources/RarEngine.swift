@@ -166,17 +166,25 @@ enum RarRunner {
         return "-p" + pw
     }
 
-    static func makeProcess(_ tool: RarTool, _ args: [String], cwd: String?) -> Process {
-        let p = Process()
-        p.executableURL = url(tool)
-        p.arguments = args
+    /// For `a` and `d`: there a bare "-p" makes 7zz ask for a new password and stop, so no switch without a password
+    static func updatePasswordArgs7z(_ pw: String?) -> [String] {
+        guard let pw, !pw.isEmpty else { return [] }
+        return ["-p" + pw]
+    }
+
+    static func pipeline(_ stages: [Stage], cwd: String?) -> Pipeline {
         var env = ProcessInfo.processInfo.environment
         env["LANG"] = "en_US.UTF-8"
         env["LC_ALL"] = "en_US.UTF-8"
-        p.environment = env
-        if let cwd { p.currentDirectoryURL = URL(fileURLWithPath: cwd) }
-        p.standardInput = FileHandle.nullDevice
-        return p
+        return Pipeline(stages.map { SpawnedProcess(path: url($0.tool).path, arguments: $0.args, environment: env, directory: cwd) })
+    }
+
+    /// Versions up to 1.4.4 passed passwords in decomposed form (NFD), so archives they made with "й", "ё", "ü"…
+    /// open only with that form. Returns it if it differs from the password that has just failed.
+    static func legacyPassword(_ pw: String?) -> String? {
+        guard let pw else { return nil }
+        let old = pw.decomposedStringWithCanonicalMapping
+        return old.utf8.elementsEqual(pw.utf8) ? nil : old
     }
 
     /// Eşzamanlı çalıştırır, tüm çıktıyı toplar.
@@ -185,32 +193,14 @@ enum RarRunner {
     }
 
     /// Birbirine borulanmış aşamaları eşzamanlı çalıştırır; son aşamanın çıktısı ve çıkış kodu döner.
-    static func runStages(_ stages: [Stage], cwd: String? = nil) -> RarResult {
-        var processes: [Process] = []
-        var prevOut: Pipe? = nil
-        for (i, st) in stages.enumerated() {
-            let p = makeProcess(st.tool, st.args, cwd: cwd)
-            if let prev = prevOut { p.standardInput = prev.fileHandleForReading }
-            if i < stages.count - 1 {
-                let out = Pipe()
-                p.standardOutput = out
-                p.standardError = FileHandle.nullDevice
-                prevOut = out
-            }
-            processes.append(p)
+    static func runStages(_ stages: [Stage], cwd: String? = nil, strict: Bool = true) -> RarResult {
+        let pipeline = pipeline(stages, cwd: cwd)
+        do { try pipeline.start() } catch {
+            return RarResult(code: -1, output: LF("Çalıştırılamadı: %@", error.localizedDescription))
         }
-        guard let last = processes.last else { return RarResult(code: -1, output: "") }
-        let pipe = Pipe()
-        last.standardOutput = pipe
-        last.standardError = pipe
-        for p in processes {
-            do { try p.run() } catch {
-                return RarResult(code: -1, output: LF("Çalıştırılamadı: %@", error.localizedDescription))
-            }
-        }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        processes.forEach { $0.waitUntilExit() }
-        return RarResult(code: last.terminationStatus, output: String(decoding: data, as: UTF8.self))
+        var data = Data()
+        let end = pipeline.finish(strict: strict) { data.append($0) }
+        return RarResult(code: end.code, output: String(decoding: data, as: UTF8.self) + end.errors)
     }
 
     enum ListOutcome {
@@ -229,7 +219,7 @@ enum RarRunner {
     }
 
     static func list(_ path: String, password: String?) -> ListOutcome {
-        let r = runStages(listStages(path, password: password))
+        let r = runStages(listStages(path, password: password), strict: false)
         if r.wrongPassword { return .wrongPassword }
         if r.notArchive || (!r.ok && !r.output.contains("----------")) { return .error(r) }
         guard r.output.contains("----------") || r.output.contains("Type = ") else { return .error(r) }
@@ -327,7 +317,7 @@ final class RarJob {
         case progress(Int)      // yüzde (toplam)
     }
 
-    private var processes: [Process] = []
+    private var pipeline: Pipeline?
     private var monitoredTool: RarTool = .sevenZip
     private let queue = DispatchQueue(label: "macrar.job")
     private var buffer = Data()
@@ -349,58 +339,31 @@ final class RarJob {
     func start(stages: [Stage], cwd: String? = nil, completion: @escaping (RarResult) -> Void) {
         guard let lastStage = stages.last else { return }
         monitoredTool = lastStage.tool
-        var procs: [Process] = []
-        var prevOut: Pipe? = nil
-        for (i, st) in stages.enumerated() {
-            let p = RarRunner.makeProcess(st.tool, st.args, cwd: cwd)
-            if let prev = prevOut { p.standardInput = prev.fileHandleForReading }
-            if i < stages.count - 1 {
-                let out = Pipe()
-                p.standardOutput = out
-                p.standardError = FileHandle.nullDevice
-                prevOut = out
+        let pipeline = RarRunner.pipeline(stages, cwd: cwd)
+        do { try pipeline.start() } catch {
+            DispatchQueue.main.async {
+                completion(RarResult(code: -1, output: LF("Çalıştırılamadı: %@", error.localizedDescription)))
             }
-            procs.append(p)
+            return
         }
-        let last = procs[procs.count - 1]
-        let pipe = Pipe()
-        last.standardOutput = pipe
-        last.standardError = pipe
-        let handle = pipe.fileHandleForReading
-        handle.readabilityHandler = { [weak self] h in
-            let d = h.availableData
-            guard !d.isEmpty, let self else { return }
-            self.queue.async { self.consume(d) }
-        }
-        last.terminationHandler = { [weak self] proc in
-            handle.readabilityHandler = nil
-            let rest = handle.readDataToEndOfFile()
-            guard let self else { return }
-            self.queue.async {
-                self.consume(rest)
-                self.flushPartial()
-                for p in self.processes where p !== proc && p.isRunning { p.terminate() }
-                let result = RarResult(code: proc.terminationStatus, output: self.output, cancelled: self.cancelled)
+        self.pipeline = pipeline
+        // Its own thread: finish() blocks for as long as the job runs
+        Thread.detachNewThread { [self] in
+            let end = pipeline.finish(strict: true) { data in queue.async { self.consume(data) } }
+            queue.async { [self] in
+                flushPartial()
+                let result = RarResult(code: end.code, output: output + end.errors, cancelled: cancelled)
                 DispatchQueue.main.async {
-                    self.processes.removeAll()
+                    self.pipeline = nil
                     completion(result)
                 }
-            }
-        }
-        processes = procs
-        for p in procs {
-            do { try p.run() } catch {
-                DispatchQueue.main.async {
-                    completion(RarResult(code: -1, output: LF("Çalıştırılamadı: %@", error.localizedDescription)))
-                }
-                return
             }
         }
     }
 
     func cancel() {
         cancelled = true
-        processes.forEach { if $0.isRunning { $0.terminate() } }
+        pipeline?.terminate()
     }
 
     private func consume(_ data: Data) {

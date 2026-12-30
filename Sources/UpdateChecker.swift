@@ -3,8 +3,8 @@ import AppKit
 
 /// GitHub Releases üzerinden yeni sürüm denetimi (anonim API, kimlik bilgisi yok).
 enum UpdateChecker {
-    static let repo = "mstcvk/MacRAR"
-    static let releasesPage = URL(string: "https://github.com/mstcvk/MacRAR/releases/latest")!
+    static let repo = "AleksandrAshurkov/MacRAR"
+    static let releasesPage = URL(string: "https://github.com/AleksandrAshurkov/MacRAR/releases")!
     private static let lastCheckKey = "UpdateLastCheck"
     private static let skipKey = "UpdateSkippedVersion"
     private static let interval: TimeInterval = 24 * 3600
@@ -30,6 +30,11 @@ enum UpdateChecker {
         req.timeoutInterval = 15
         URLSession.shared.dataTask(with: req) { data, response, error in
             DispatchQueue.main.async {
+                // The repository has no releases yet: nothing newer to offer
+                if (response as? HTTPURLResponse)?.statusCode == 404 {
+                    if manual { Dialogs.info(L("Güncel sürümü kullanıyorsunuz"), LF("MacRAR %@ en son sürüm.", currentVersion)) }
+                    return
+                }
                 guard error == nil, let data,
                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let tag = json["tag_name"] as? String else {

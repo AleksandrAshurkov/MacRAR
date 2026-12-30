@@ -1,3 +1,14 @@
+## Unreleased
+
+**Fixes**
+- Compressing to tar.gz, tar.xz or tar.bz2 with "delete source files" no longer loses the files when the second step is cancelled or fails. For every format the sources now go to the Trash, only after the archive is complete, and stay in place if the archiver reported warnings.
+- Deleting `a*.txt` from an archive no longer also deletes `ab.txt`. For RAR, where the tool has no literal mode, such names are refused.
+- Names with `й`, `ё`, `ü` and similar letters are passed to 7zz unchanged: deleting them works, and extracting one file no longer brings others with a name of the same length.
+- Passwords with such letters are compatible with other programs. Archives made with older versions still open.
+- Testing or extracting a damaged tar.gz reports the error instead of success.
+- Adding to and deleting from archives without a password works again; 7zz used to stop at a password question.
+- Updates are looked up in this repository.
+
 ## MacRAR 1.4.4
 
 **Fixes**

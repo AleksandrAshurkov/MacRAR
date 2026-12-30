@@ -120,22 +120,9 @@ final class ArchiveFileExporter {
                 }
             }
         }
-        func startJob(wildcardNames: Bool) {
-            let task = tasks[key] ?? Task()
-            task.job = RarJob()
-            task.job.onEvent = { [weak task] event in task?.observers.forEach { $0(event) } }
-            let stages = Ops.extractStages(info: info, names: paths, dest: destination.path, password: password,
-                                           mode: .overwrite, wildcardNames: wildcardNames)
-            task.job.start(stages: stages) { [self, task] result in
-                // Foundation adları NFD'ye çevirir; arşivle eşleşmeyince boş çıkartma joker kalıplarla yeniden denenir
-                if !wildcardNames, !result.cancelled, Ops.needsWildcardRetry(result, names: paths) {
-                    startJob(wildcardNames: true)
-                    return
-                }
-                finish(result, task: task)
-            }
-        }
-        startJob(wildcardNames: false)
+        task.job.onEvent = { [weak task] event in task?.observers.forEach { $0(event) } }
+        let stages = Ops.extractStages(info: info, names: paths, dest: destination.path, password: password, mode: .overwrite)
+        task.job.start(stages: stages) { result in finish(result, task: task) }
         return task
     }
 }

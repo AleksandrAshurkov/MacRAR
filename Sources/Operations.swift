@@ -63,6 +63,7 @@ enum Ops {
                 if wrong { info.headersEncrypted = true }   // şifre olmadan listelenemedi
                 return info
             case .wrongPassword:
+                if let legacy = RarRunner.legacyPassword(password) { password = legacy; wrong = true; continue }
                 guard let pw = Dialogs.askPassword(archiveName: name(archive), wrong: wrong) else { return nil }
                 password = pw
                 wrong = true
@@ -93,32 +94,46 @@ enum Ops {
     /// macOS üstverisi (__MACOSX klasörü, ._ad AppleDouble dosyaları) çıkartılmaz; Arşiv İzlencesi de bunları ayrı dosya olarak bırakmaz
     static let skipMetadataArgs = ["-xr!__MACOSX", "-xr!._*"]
 
-    static func extractStages(info: ArchiveInfo, names: [String]?, dest: String, password: String?, mode: OverwriteArg,
-                              wildcardNames: Bool = false) -> [Stage] {
+    static func extractStages(info: ArchiveInfo, names: [String]?, dest: String, password: String?, mode: OverwriteArg) -> [Stage] {
         let ow = mode == .overwrite ? "-aoa" : (mode == .rename ? "-aou" : "-aos")
-        // wildcardNames: Foundation'ın NFD'ye çevirdiği adlar arşivle eşleşmeyince kullanılan yedek kalıplar
-        let filters = wildcardNames ? names?.map(ArchivePath.wildcardName) : names
+        // -spd: adları düz metin say (içinde * geçenler dahil)
         if info.tarCompressed {
             var inner = ["x", "-si", "-ttar", "-y", "-bb1", ow, "-o" + dest] + skipMetadataArgs
-            // -spd: adları düz metin say (içinde * geçenler dahil); joker denemesinde kalıp eşleşmesi gerek
-            if let filters { inner += (wildcardNames ? ["--"] : ["-spd", "--"]) + filters }
+            if let names { inner += ["-spd", "--"] + names }
             return [(.sevenZip, ["x", "-so", RarRunner.passwordArg7z(password), "--", info.path]),
                     (.sevenZip, inner)]
         }
         var args = ["x", "-y", "-bsp1", "-bb1", ow, RarRunner.passwordArg7z(password), "-o" + dest] + skipMetadataArgs + ["--", info.path]
-        if let filters {
-            if !wildcardNames { args.insert("-spd", at: 1) }
-            args += filters
+        if let names {
+            args.insert("-spd", at: 1)
+            args += names
         }
         return [(.sevenZip, args)]
     }
 
-    /// Başarılı ama boş çıkartma ("No files to process") joker kalıplarla yeniden denenmeli mi?
-    /// Foundation, 7zz'ye verilen adları NFD'ye çevirir; arşivde NFC (ya da başka kodlama) saklanan
-    /// adlar eşleşmez ve 7zz "başarıyla" sıfır dosya çıkartır. Hem runExtract hem ArchiveFileExporter kullanır.
-    static func needsWildcardRetry(_ result: RarResult, names: [String]?) -> Bool {
-        result.ok && result.output.contains("No files to process")
-            && names.flatMap { ArchivePath.wildcardNames($0) } != nil
+    /// 7zz reports success when none of the requested names exist in the archive
+    static func nothingExtracted(_ result: RarResult, names: [String]?) -> Bool {
+        names != nil && result.ok && result.output.components(separatedBy: "\n").contains { $0.hasPrefix("No files to process") }
+    }
+
+    static func addStage(info: ArchiveInfo, items: [String], password: String?) -> Stage {
+        switch info.kind {
+        case .rar:
+            return (.rar, ["a", "-ep1", "-y"] + RarRunner.rarPasswordArgs(password, encryptHeaders: info.headersEncrypted) + ["--", info.path] + items)
+        case .other:
+            let headers = info.headersEncrypted ? ["-mhe=on"] : []
+            return (.sevenZip, ["a", "-y", "-spd", "-bsp1", "-bb1"] + RarRunner.updatePasswordArgs7z(password) + headers + ["--", info.path] + items)
+        }
+    }
+
+    static func deleteStage(info: ArchiveInfo, names: [String], password: String?) -> Stage {
+        switch info.kind {
+        case .rar:
+            return (.rar, ["d", "-y"] + RarRunner.rarPasswordArgs(password) + ["--", info.path] + names)
+        case .other:
+            // -spd: without it "a*.txt" is a pattern and also deletes "ab.txt"
+            return (.sevenZip, ["d", "-y", "-spd", "-bsp1", "-bb1"] + RarRunner.updatePasswordArgs7z(password) + ["--", info.path] + names)
+        }
     }
 
     /// names: nil ise tüm arşiv. completion(success, kullanılan şifre)
@@ -152,26 +167,24 @@ enum Ops {
     }
 
     private static func runExtract(info: ArchiveInfo, names: [String]?, dest: String, password: String?, mode: OverwriteArg,
-                                   host: NSWindow?, count: Int?, quiet: Bool, wildcardNames: Bool = false,
+                                   host: NSWindow?, count: Int?, quiet: Bool,
                                    completion: @escaping (Bool, String?) -> Void) {
-        let stages = extractStages(info: info, names: names, dest: dest, password: password, mode: mode, wildcardNames: wildcardNames)
+        let stages = extractStages(info: info, names: names, dest: dest, password: password, mode: mode)
         let quarantine = Quarantine.value(of: info.path)
         let started = Date()
         func finish(_ r: RarResult) {
             if r.cancelled { completion(false, password); return }
             if r.wrongPassword {
+                if let old = RarRunner.legacyPassword(password) {
+                    runExtract(info: info, names: names, dest: dest, password: old, mode: mode, host: host, count: count, quiet: quiet, completion: completion)
+                    return
+                }
                 guard let pw = Dialogs.askPassword(archiveName: name(info.path), wrong: true) else { completion(false, password); return }
                 runExtract(info: info, names: names, dest: dest, password: pw, mode: mode, host: host, count: count, quiet: quiet,
-                           wildcardNames: wildcardNames, completion: completion)
+                           completion: completion)
                 return
             }
-            // NFD yüzünden adlar eşleşmediyse joker kalıplarla bir kez daha dene
-            if !wildcardNames, Ops.needsWildcardRetry(r, names: names) {
-                runExtract(info: info, names: names, dest: dest, password: password, mode: mode, host: host, count: count, quiet: quiet,
-                           wildcardNames: true, completion: completion)
-                return
-            }
-            if !r.ok {
+            if !r.ok || nothingExtracted(r, names: names) {
                 Dialogs.error(L("Çıkartma başarısız"), r.errorSummary, details: r.output)
                 completion(false, password)
                 return
@@ -214,6 +227,10 @@ enum Ops {
         runJob(title: LF("Test ediliyor: %@", name(info.path)), stages: stages, host: host, totalFiles: info.entries.count) { r in
             if r.cancelled { completion(false, password); return }
             if r.wrongPassword {
+                if let old = RarRunner.legacyPassword(password) {
+                    runTest(info: info, password: old, host: host, completion: completion)
+                    return
+                }
                 guard let pw = Dialogs.askPassword(archiveName: name(info.path), wrong: true) else { completion(false, password); return }
                 runTest(info: info, password: pw, host: host, completion: completion)
                 return
@@ -283,27 +300,50 @@ enum Ops {
         }
         let cwd = (o.archivePath as NSString).deletingLastPathComponent
         let steps = o.buildSteps(items: items)
-        runSteps(steps, index: 0, archive: o.archivePath, cwd: cwd, host: host, completion: completion)
+        runSteps(steps, index: 0, archive: o.archivePath, cwd: cwd, host: host, clean: true) { ok, archive, clean in
+            if ok, o.deleteAfter {
+                let kept = trashSources(items, archive: archive, clean: clean)
+                if !kept.isEmpty {
+                    Dialogs.info(L("Kaynak dosyalar silinmedi"), kept.map { name($0) }.joined(separator: "\n"))
+                }
+            }
+            completion(ok, archive)
+        }
     }
 
     private static func runSteps(_ steps: [CompressOptions.Step], index: Int, archive: String, cwd: String,
-                                 host: NSWindow?, completion: @escaping (Bool, String) -> Void) {
-        guard index < steps.count else { completion(true, archive); return }
+                                 host: NSWindow?, clean: Bool, completion: @escaping (Bool, String, Bool) -> Void) {
+        guard index < steps.count else { completion(true, archive, clean); return }
         let step = steps[index]
         let suffix = steps.count > 1 ? " (\(index + 1)/\(steps.count))" : ""
         runJob(title: "\(L(step.title)): \(name(archive))\(suffix)", tool: step.tool, args: step.args, cwd: cwd, host: host, totalFiles: nil) { r in
             step.cleanup?()
             if r.cancelled {
                 steps[(index + 1)...].forEach { $0.cleanup?() }
-                completion(false, archive); return
+                completion(false, archive, false); return
             }
             if !r.ok {
                 steps[(index + 1)...].forEach { $0.cleanup?() }
                 Dialogs.error(L("Sıkıştırma başarısız"), r.errorSummary, details: r.output)
-                completion(false, archive)
+                completion(false, archive, false)
                 return
             }
-            runSteps(steps, index: index + 1, archive: archive, cwd: cwd, host: host, completion: completion)
+            runSteps(steps, index: index + 1, archive: archive, cwd: cwd, host: host,
+                     clean: clean && r.code == 0, completion: completion)
+        }
+    }
+
+    /// Moves the source files to the Trash once the archive is complete. Returns the items that were kept.
+    /// clean: false → the archiver reported warnings (for example an unreadable file), so nothing is removed.
+    static func trashSources(_ items: [String], archive: String, clean: Bool,
+                             trash: (String) throws -> Void = { try FileManager.default.trashItem(at: URL(fileURLWithPath: $0), resultingItemURL: nil) }) -> [String] {
+        guard clean else { return items }
+        let archive = URL(fileURLWithPath: archive).resolvingSymlinksInPath().path
+        return items.filter { item in
+            // An archive saved inside the source folder must not go to the Trash with it
+            let source = URL(fileURLWithPath: item).resolvingSymlinksInPath().path
+            if archive == source || archive.hasPrefix(source + "/") { return true }
+            do { try trash(item); return false } catch { return true }
         }
     }
 
@@ -321,18 +361,14 @@ enum Ops {
             guard let p = Dialogs.askPassword(archiveName: name(info.path)) else { completion(false, nil); return }
             pw = p
         }
-        let stages: [Stage]
-        switch info.kind {
-        case .rar:
-            stages = [(.rar, ["a", "-ep1", "-y"] + RarRunner.rarPasswordArgs(pw, encryptHeaders: info.headersEncrypted) + ["--", info.path] + items)]
-        case .other:
-            var args = ["a", "-y", "-bsp1", "-bb1", RarRunner.passwordArg7z(pw)]
-            if info.headersEncrypted { args.append("-mhe=on") }
-            stages = [(.sevenZip, args + ["--", info.path] + items)]
-        }
+        let stages = [addStage(info: info, items: items, password: pw)]
         runJob(title: LF("Ekleniyor: %@", name(info.path)), stages: stages, host: host, totalFiles: nil) { r in
             if r.cancelled { completion(false, pw); return }
             if r.wrongPassword {
+                if let old = RarRunner.legacyPassword(pw) {
+                    add(info: info, items: items, password: old, host: host, completion: completion)
+                    return
+                }
                 guard let p = Dialogs.askPassword(archiveName: name(info.path), wrong: true) else { completion(false, pw); return }
                 add(info: info, items: items, password: p, host: host, completion: completion)
                 return
@@ -354,16 +390,19 @@ enum Ops {
             guard let p = Dialogs.askPassword(archiveName: name(info.path)) else { completion(false, nil); return }
             pw = p
         }
-        let stages: [Stage]
-        switch info.kind {
-        case .rar:
-            stages = [(.rar, ["d", "-y"] + RarRunner.rarPasswordArgs(pw) + ["--", info.path] + names)]
-        case .other:
-            stages = [(.sevenZip, ["d", "-y", "-bsp1", "-bb1", RarRunner.passwordArg7z(pw), "--", info.path] + names)]
+        // rar has no switch for literal names: "*" and "?" would also delete other files
+        if info.kind == .rar, names.contains(where: { $0.contains("*") || $0.contains("?") }) {
+            Dialogs.error(L("Silme başarısız"), L("RAR aracı adında * veya ? bulunan öğeleri tek başına silemez; başka dosyalar da silinebilirdi. Hiçbir şey silinmedi."))
+            completion(false, pw); return
         }
+        let stages = [deleteStage(info: info, names: names, password: pw)]
         runJob(title: LF("Siliniyor: %@", name(info.path)), stages: stages, host: host, totalFiles: nil) { r in
             if r.cancelled { completion(false, pw); return }
             if r.wrongPassword {
+                if let old = RarRunner.legacyPassword(pw) {
+                    delete(info: info, names: names, password: old, host: host, completion: completion)
+                    return
+                }
                 guard let p = Dialogs.askPassword(archiveName: name(info.path), wrong: true) else { completion(false, pw); return }
                 delete(info: info, names: names, password: p, host: host, completion: completion)
                 return

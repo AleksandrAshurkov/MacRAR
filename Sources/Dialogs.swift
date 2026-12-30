@@ -39,7 +39,7 @@ enum Dialogs {
         alert.window.initialFirstResponder = secure
         let resp = alert.runModal()
         guard resp == .alertFirstButtonReturn else { return nil }
-        return box.value
+        return box.value.precomposedStringWithCanonicalMapping
     }
 
     /// Şifre alanı + "Şifreyi göster" anahtarı
@@ -478,6 +478,7 @@ struct CompressOptions {
     var recoveryRecord: Bool = false
     var volumeSize: String? = nil      // "100M" gibi
     var sfx: Bool = false
+    /// Handled by Ops.compress after the last step, never by the archiver: a cancelled or failed step must not cost the files
     var deleteAfter: Bool = false
 
     struct Step {
@@ -491,9 +492,8 @@ struct CompressOptions {
     private var mx: Int { [0, 1, 3, 5, 7, 9][max(0, min(5, level))] }
 
     private var sevenZipCommon: [String] {
-        var a = ["a", "-y", "-bsp1", "-bb1"]
+        var a = ["a", "-y", "-spd", "-bsp1", "-bb1"]
         if let v = volumeSize, !v.isEmpty, format.supportsVolumes { a.append("-v\(v)") }
-        if deleteAfter { a.append("-sdel") }
         return a
     }
 
@@ -505,7 +505,6 @@ struct CompressOptions {
             if recoveryRecord { a.append("-rr3") }
             if let v = volumeSize, !v.isEmpty { a.append("-v\(v)") }
             if sfx { a.append("-sfx") }
-            if deleteAfter { a.append("-df") }
             a += RarRunner.rarPasswordArgs(password, encryptHeaders: encryptNames)
             return [Step(title: L("Sıkıştırılıyor"), tool: .rar, args: a + ["--", archivePath] + items)]
 
@@ -529,9 +528,8 @@ struct CompressOptions {
         case .tgz, .txz, .tbz2:
             let outer: String = format == .tgz ? "gzip" : (format == .txz ? "xz" : "bzip2")
             let tmpTar = NSTemporaryDirectory() + "Archiver-\(UUID().uuidString).tar"
-            var step1 = ["a", "-y", "-bsp1", "-bb1", "-ttar"]
-            if deleteAfter { step1.append("-sdel") }
-            let step2 = ["a", "-y", "-bsp1", "-bb1", "-t\(outer)", "-mx=\(mx)", "--", archivePath, tmpTar]
+            let step1 = ["a", "-y", "-spd", "-bsp1", "-bb1", "-ttar"]
+            let step2 = ["a", "-y", "-spd", "-bsp1", "-bb1", "-t\(outer)", "-mx=\(mx)", "--", archivePath, tmpTar]
             return [
                 Step(title: L("Paketleniyor"), tool: .sevenZip, args: step1 + ["--", tmpTar] + items),
                 Step(title: L("Sıkıştırılıyor"), tool: .sevenZip, args: step2, cleanup: { try? FileManager.default.removeItem(atPath: tmpTar) }),
@@ -574,7 +572,7 @@ final class CompressDialog: NSWindowController, NSTextFieldDelegate {
     private let solidBox = NSButton(checkboxWithTitle: L("Katı (solid) arşiv"), target: nil, action: nil)
     private let rrBox = NSButton(checkboxWithTitle: L("Kurtarma kaydı ekle (%3)"), target: nil, action: nil)
     private let sfxBox = NSButton(checkboxWithTitle: L("Kendiliğinden açılan (SFX) arşiv"), target: nil, action: nil)
-    private let deleteBox = NSButton(checkboxWithTitle: L("Sıkıştırdıktan sonra kaynak dosyaları sil"), target: nil, action: nil)
+    private let deleteBox = NSButton(checkboxWithTitle: L("Sıkıştırdıktan sonra kaynak dosyaları Çöp Sepeti’ne taşı"), target: nil, action: nil)
     private let volumeField = NSTextField()
     private let hintLabel = NSTextField(labelWithString: "")
     private var result: CompressOptions?
@@ -743,7 +741,7 @@ final class CompressDialog: NSWindowController, NSTextFieldDelegate {
         o.archivePath = path
         o.format = f
         o.level = levelPopup.indexOfSelectedItem
-        o.password = (f.supportsPassword && !pwField.stringValue.isEmpty) ? pwField.stringValue : nil
+        o.password = (f.supportsPassword && !pwField.stringValue.isEmpty) ? pwField.stringValue.precomposedStringWithCanonicalMapping : nil
         o.encryptNames = f.supportsEncryptNames && encryptNamesBox.state == .on
         o.solid = f.supportsSolid && solidBox.state == .on
         o.recoveryRecord = f.supportsRecovery && rrBox.state == .on

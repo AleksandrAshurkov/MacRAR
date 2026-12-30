@@ -590,6 +590,11 @@ final class ArchiveWindowController: NSWindowController, NSWindowDelegate, NSMen
             case .failure(.extraction(let result)):
                 if result.cancelled { return }
                 if result.wrongPassword {
+                    if let old = RarRunner.legacyPassword(self.password) {
+                        self.password = old
+                        self.prepareFiles(nodes, completion: completion)
+                        return
+                    }
                     guard let pw = Dialogs.askPassword(archiveName: (info.path as NSString).lastPathComponent, wrong: true) else { return }
                     self.password = pw
                     self.prepareFiles(nodes, completion: completion)
